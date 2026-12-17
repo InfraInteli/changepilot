@@ -11,28 +11,43 @@ on:
         description: "Target server hostname / node ID"
         required: true
         default: "gpu-node-14"
+      bmc:
+        description: "BMC / Redfish IP address (used when mock=false)"
+        required: false
+        default: "10.0.0.10"
       action:
-        description: "Planned action (reboot | firmware-update)"
+        description: "Planned action"
+        type: choice
         required: true
         default: "firmware-update"
+        options:
+          - firmware-update
+          - reboot
       target_fw:
-        description: "Target firmware version"
+        description: "Target firmware version (optional)"
         required: false
         default: "28.41.1000"
+      mock:
+        description: "Use simulated Redfish/Workload telemetry"
+        type: boolean
+        required: true
+        default: true
       max_score:
-        description: "Maximum allowed risk score before blocking"
+        description: "Maximum allowed risk score before blocking (0-100)"
         required: true
         default: "50"
 
 jobs:
-  preflight-gate:
+  # Job 1: Runs on code pushes & PRs — verifies CLI behavior and keeps main green
+  ci-verify:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -41,20 +56,76 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
 
-      - name: Run Blast-Radius Pre-Flight Gate
-        env:
-          TARGET_NODE: ${{ github.event.inputs.node || 'gpu-node-14' }}
-          PLANNED_ACTION: ${{ github.event.inputs.action || 'firmware-update' }}
-          TARGET_FW: ${{ github.event.inputs.target_fw || '28.41.1000' }}
-          MAX_SCORE: ${{ github.event.inputs.max_score || '50' }}
+      - name: Verify CLI & Expected BLOCK Simulation
         run: |
+          changepilot --help
+
           set +e
           changepilot \
-            --node "$TARGET_NODE" \
-            --action "$PLANNED_ACTION" \
-            --target-fw "$TARGET_FW" \
+            --node gpu-node-14 \
+            --action firmware-update \
+            --target-fw 28.41.1000 \
             --mock \
-            --json > report.json
+            --json > ci-report.json
+          CLI_EXIT=$?
+          set -e
+
+          cat ci-report.json
+
+          python3 - << 'PY'
+          import json, sys
+
+          with open("ci-report.json") as f:
+              data = json.load(f)
+
+          assert data.get("node_id") == "gpu-node-14", "Unexpected node_id"
+          assert data.get("decision") == "BLOCK", f"Expected BLOCK, got {data.get('decision')}"
+          assert data.get("score") == 100, f"Expected score 100, got {data.get('score')}"
+          print("CI check passed: CLI produced valid JSON and properly blocked high-risk mock node.")
+          PY
+
+          if [ "$CLI_EXIT" -ne 1 ]; then
+            echo "::error::Expected exit code 1 for BLOCK decision, got $CLI_EXIT"
+            exit 1
+          fi
+
+  # Job 2: Runs on manual workflow_dispatch — enforces real/mock maintenance gate
+  maintenance-gate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install ChangePilot
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Execute Pre-Flight Blast-Radius Gate
+        env:
+          TARGET_NODE: ${{ inputs.node }}
+          BMC_IP: ${{ inputs.bmc }}
+          PLANNED_ACTION: ${{ inputs.action }}
+          TARGET_FW: ${{ inputs.target_fw }}
+          USE_MOCK: ${{ inputs.mock }}
+          MAX_SCORE: ${{ inputs.max_score }}
+        run: |
+          CMD=(changepilot --node "$TARGET_NODE" --bmc "$BMC_IP" --action "$PLANNED_ACTION" --json)
+          if [ -n "$TARGET_FW" ]; then
+            CMD+=(--target-fw "$TARGET_FW")
+          fi
+          if [ "$USE_MOCK" = "true" ]; then
+            CMD+=(--mock)
+          fi
+
+          set +e
+          "${CMD[@]}" > report.json
           export CLI_EXIT=$?
           set -e
 
@@ -77,7 +148,7 @@ jobs:
           summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_file:
               with open(summary_file, "a") as s:
-                  s.write(f"### ChangePilot Pre-Flight Gate (`{node_id}`)\n\n")
+                  s.write(f"### ChangePilot Maintenance Gate (`{node_id}`)\n\n")
                   s.write(f"- **Action:** `{action}`\n")
                   s.write(f"- **Decision:** `{decision}`\n")
                   s.write(f"- **Risk Score:** `{score}/100` (Max Allowed: `{max_score}`)\n\n")
@@ -97,7 +168,7 @@ jobs:
 
       - name: Upload Blast-Radius JSON Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: changepilot-preflight-report
           path: report.json
