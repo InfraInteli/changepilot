@@ -16,6 +16,15 @@ echo "deb [arch=${ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://docker.c
 
 sudo apt update
 sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+sudo mkdir -p /etc/docker
+echo '{
+  "features": {
+    "time-namespaces": false
+  }
+}' | sudo tee /etc/docker/daemon.json > /dev/null
+
+sudo systemctl restart docker
 sudo usermod -aG docker "$USER"
 EOF
 
