@@ -1,31 +1,28 @@
-mkdir -p .github/workflows
-
-cat << 'EOF' > .github/workflows/changepilot-gate.yml
-name: ChangePilot Pre-Flight CI/CD Gate
-
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
   pull_request:
-    branches: [ main ]
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       node:
-        description: 'Target server hostname / node ID'
+        description: "Target server hostname / node ID"
         required: true
-        default: 'gpu-node-14'
+        default: "gpu-node-14"
       action:
-        description: 'Planned action (reboot | firmware-update)'
+        description: "Planned action (reboot | firmware-update)"
         required: true
-        default: 'firmware-update'
+        default: "firmware-update"
       target_fw:
-        description: 'Target firmware version'
+        description: "Target firmware version"
         required: false
-        default: '28.41.1000'
+        default: "28.41.1000"
       max_score:
-        description: 'Maximum allowed risk score before blocking'
+        description: "Maximum allowed risk score before blocking"
         required: true
-        default: '50'
+        default: "50"
 
 jobs:
   preflight-gate:
@@ -37,7 +34,7 @@ jobs:
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.12"
 
       - name: Install ChangePilot
         run: |
@@ -58,7 +55,7 @@ jobs:
             --target-fw "$TARGET_FW" \
             --mock \
             --json > report.json
-          CLI_EXIT=$?
+          export CLI_EXIT=$?
           set -e
 
           cat report.json
@@ -104,4 +101,4 @@ jobs:
         with:
           name: changepilot-preflight-report
           path: report.json
-EOF
+
