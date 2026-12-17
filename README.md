@@ -100,6 +100,12 @@ docker run --rm \
 ### 3. Use as a CI/CD, Ansible, or Slurm Maintenance Gate (`--json`)
 `changepilot` exits with code `1` when the decision is `BLOCK` (Risk Score ≥ 60), making it drop-in ready for automated maintenance pipelines:
 
+## check the JSON output
+```bash
+changepilot --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock --json
+echo "Exit code: $?"
+```
+
 ```bash
 docker run --rm \
   --network host \
