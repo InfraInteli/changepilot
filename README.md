@@ -52,6 +52,16 @@ In modern bare-metal and AI clusters, a single uncoordinated firmware update or 
 
 ---
 
+## Install Docker on Ubuntu with the Copilot skill
+
+The `ubuntu-docker-install` skill is available at `.agents/skills/ubuntu-docker-install`. In Copilot Chat, run:
+
+```text
+Install Docker on this Ubuntu VM using the `ubuntu-docker-install` skill
+```
+
+The skill checks the Ubuntu release, CPU architecture, and available disk space, then asks for confirmation before making privileged changes to install Docker Engine and its Compose and Buildx plugins.
+
 ## Quickstart: Run via Docker (Zero Python Setup)
 
 Runs as a hardened, non-root container (`changepilot`) with zero agents required on production hosts.
@@ -59,6 +69,16 @@ Runs as a hardened, non-root container (`changepilot`) with zero agents required
 ### 1. Run the Simulated Demo (`--mock`)
 Test `changepilot` immediately without connecting to a live BMC or cluster:
 
+## Build the local image
+```bash
+docker build -t changepilot:dev .
+```
+## Run the same mock check inside a container
+```bash
+docker run --rm changepilot:dev --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
+```
+
+## running the image from ghcr.io location
 ```bash
 docker run --rm ghcr.io/infrainteli/changepilot:latest \
   check --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
@@ -107,10 +127,16 @@ docker load < changepilot-0.1.0.tar.gz
 
 ```bash
 git clone https://github.com
+
+sudo apt update && sudo apt install -y python3-venv
+python3 -m venv .venv
+source .venv/bin/activate
+
 cd changepilot
 pip install -e .
 
-changepilot check --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
+changepilot --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
+
 ```
 
 ---
