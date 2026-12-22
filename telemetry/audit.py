@@ -159,6 +159,8 @@ class ChangePilotAuditor:
         try:
             config.load_kube_config()
             v1 = client.CoreV1Api()
+            policy_v1 = client.PolicyV1Api()
+
             nodes = v1.list_node(label_selector=f"hardware.changepilot.io/server-id={self.server_id}").items
             if not nodes:
                 self.record(
@@ -169,18 +171,59 @@ class ChangePilotAuditor:
                 )
                 return
 
-            node_name = nodes[0].metadata.name
-            pods = v1.list_pod_for_all_namespaces(field_selector=f"spec.nodeName={node_name}").items
-            workload_pods = [p.metadata.name for p in pods if p.metadata.namespace != "kube-system"]
+            node_obj = nodes[0]
+            node_name = node_obj.metadata.name
+            is_cordoned = bool(node_obj.spec.unschedulable)
 
-            self.record(
-                "Workload (K8s)",
-                "Drain & Quorum Gate",
-                "WARN" if workload_pods else "PASS",
-                f"Node '{node_name}' has {len(workload_pods)} active workload pod(s): {workload_pods}"
-                if workload_pods
-                else f"Node '{node_name}' is drained and ready for maintenance",
-            )
+            pods = v1.list_pod_for_all_namespaces(field_selector=f"spec.nodeName={node_name}").items
+            workload_pods = [p for p in pods if p.metadata.namespace != "kube-system"]
+
+            if not workload_pods:
+                state_txt = "cordoned & drained" if is_cordoned else "drained"
+                self.record(
+                    "Workload (K8s)",
+                    "Drain & Quorum Gate",
+                    "PASS",
+                    f"Node '{node_name}' is {state_txt} — safe for firmware reboot",
+                )
+                return
+
+            pdbs = policy_v1.list_pod_disruption_budget_for_all_namespaces().items
+            quorum_blocks = []
+            pdb_notes = []
+
+            for pod in workload_pods:
+                pod_labels = pod.metadata.labels or {}
+                for pdb in pdbs:
+                    if pdb.metadata.namespace != pod.metadata.namespace:
+                        continue
+                    selector = (pdb.spec.selector.match_labels or {}) if pdb.spec.selector else {}
+                    if selector and all(pod_labels.get(k) == v for k, v in selector.items()):
+                        allowed = pdb.status.disruptions_allowed if pdb.status else 0
+                        healthy = pdb.status.current_healthy if pdb.status else 0
+                        desired = pdb.status.desired_healthy if pdb.status else 0
+                        msg = f"PDB '{pdb.metadata.name}' ({healthy}/{desired} healthy, disruptionsAllowed={allowed})"
+                        if allowed == 0:
+                            quorum_blocks.append(f"{pod.metadata.name} blocked by {msg}")
+                        else:
+                            pdb_notes.append(f"{pod.metadata.name} covered by {msg}")
+
+            pod_names = [p.metadata.name for p in workload_pods]
+            if quorum_blocks:
+                self.record(
+                    "Workload (K8s)",
+                    "Drain & Quorum Gate",
+                    "FAIL",
+                    f"QUORUM BLOCKED on '{node_name}': {'; '.join(quorum_blocks)}",
+                )
+            else:
+                extra = f" | {'; '.join(pdb_notes)}" if pdb_notes else ""
+                self.record(
+                    "Workload (K8s)",
+                    "Drain & Quorum Gate",
+                    "WARN",
+                    f"Safe to drain '{node_name}' (pods: {pod_names}){extra}",
+                )
         except Exception as exc:
             self.record("Workload (K8s)", "Kubernetes Check", "WARN", f"Skipped ({exc})")
 
@@ -188,7 +231,6 @@ class ChangePilotAuditor:
         self.check_redfish()
         self.check_inband_os()
         self.check_kubernetes_workload()
-
         table = Table(title=f"ChangePilot Audit Report — {self.server_id}")
         table.add_column("Layer", style="cyan", no_wrap=True)
         table.add_column("Validation Gate", style="bold")
@@ -213,3 +255,4 @@ if __name__ == "__main__":
     for srv in inv.get("servers", []):
         auditor = ChangePilotAuditor(srv)
         auditor.run_all()
+
