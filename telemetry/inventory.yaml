@@ -13,3 +13,28 @@ servers:
       pcie_min_width: "x16"
       pci_max_speed: "8GT/s"
 
+  - server_id: "xe9680-node-02"
+    bmc_url: "http://localhost:8444"
+    bmc_user: "root"
+    bmc_pass: "calvin"
+    bmc_verify_ssl: false
+    os_host: "localhost"
+    os_port: 2223
+    os_user: "root"
+    os_pass: "changepilot"
+    expected:
+      pcie_min_speed: "32GT/s"
+      pcie_min_width: "x16"
+
+  - server_id: "xe9680-node-03"
+    bmc_url: "http://localhost:8445"
+    bmc_user: "root"
+    bmc_pass: "calvin"
+    bmc_verify_ssl: false
+    os_host: "localhost"
+    os_port: 2224
+    os_user: "root"
+    os_pass: "changepilot"
+    expected:
+      pcie_min_speed: "32GT/s"
+      pcie_min_width: "x16"

@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-cluster
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: inference-cluster
+  template:
+    metadata:
+      labels:
+        app: inference-cluster
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: inference-cluster
+      containers:
+        - name: vllm-worker
+          image: nginx:alpine
+          ports:
+            - containerPort: 80
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inference-cluster-pdb
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: inference-cluster
