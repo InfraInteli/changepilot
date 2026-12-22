@@ -7,187 +7,153 @@
 
 **Workload-Aware Infrastructure Risk Engine for Bare-Metal, Cloud & AI Datacenters**
 
-`changepilot` is a vendor-neutral, read-only CLI and container by **[InfraInteli](https://github.com)** that correlates **out-of-band hardware & security telemetry** (DMTF Redfish, cryptographic hardware integrity, PCIe/thermal health) with **live workload sensitivity** (Kubernetes, Slurm, stateful storage quorums) *before* you reboot a server or flash firmware.
+`changepilot` is a vendor-neutral, read-only telemetry engine and digital-twin testbed by **[InfraInteli](https://github.com)** that correlates **out-of-band hardware state** (DMTF Redfish BMC, GPU VBIOS, job queues), **in-band OS telemetry** (PCIe Gen5 link negotiation, NVIDIA driver & ECC health), and **live workload sensitivity** (Kubernetes `PodDisruptionBudgets` and cluster quorum) *before* you drain or reboot a server.
 
 ---
 
 ## The Problem: Hardware Tools Don't See Workloads; Workload Tools Don't See Hardware
 
-In modern bare-metal and AI clusters, a single uncoordinated firmware update or node reboot can wipe out hours of distributed GPU training or break a degraded storage quorum.
+In modern bare-metal and AI clusters, OEM tools validate hardware health well, while operators check workload state in separate consoles—leaving a manual gap that leads to broken quorums, silent PCIe/NVLink degradations, or aborted maintenance windows.
 
-| Solution Category | Multi-Vendor Hardware (Redfish / Integrity) | Modern Workloads (K8s / Slurm / DBs) | Predictive Reboot & Firmware Risk | The Core Blind Spot |
+| Solution Category | Multi-Vendor Hardware (Redfish / OS) | Modern Workloads (K8s / PDB Quorum) | Pre/Post-Flight Cross-Layer Gate | The Core Blind Spot |
 |---|---|---|---|---|
-| **OEM Lifecycle Tools** *(Dell OME, HPE OneView)* | ❌ Single-vendor only | ❌ Hypervisors only | ❌ Assumes OEM bundle is safe | Blind to bare-metal K8s, AI jobs, and other hardware vendors. |
-| **AI Cluster Managers** *(NVIDIA BCM)* | ⚠️ NVIDIA-centric | ✅ Slurm & K8s aware | ❌ Imperative flashing only | Executes reboots on command; lacks pre-flight risk scoring. |
+| **OEM Lifecycle Tools** *(Dell OME, HPE OneView)* | ❌ Single-vendor only | ❌ Hypervisors only | ❌ Assumes OEM bundle is safe | Blind to bare-metal K8s, AI jobs, and OS driver/PCIe regressions. |
+| **AI Cluster Managers** *(NVIDIA BCM)* | ⚠️ NVIDIA-centric | ✅ Slurm & K8s aware | ❌ Imperative flashing only | Executes reboots on command; lacks pre-flight quorum gating. |
 | **AIOps / ITSM Risk** *(ServiceNow, IBM AIOps)* | ❌ No BMC / Redfish visibility | ❌ Static CMDB data only | ⚠️ Ticket history, not telemetry | Guesses risk from old tickets instead of live hardware state. |
 | **APM / Observability** *(Datadog, Dynatrace)* | ❌ Stops at OS layer | ✅ Deep app & K8s maps | ❌ No BIOS / NIC / GPU awareness | Sees running workloads, but is blind to out-of-band firmware. |
-| **Firmware Security** *(Eclypsium, Binarly)* | ✅ Deep UEFI, BMC & integrity checks | ❌ Zero workload awareness | ⚠️ Security CVEs only | Flags security vulnerabilities, not operational outage risk. |
-| **`changepilot`** | ✅ **Vendor-neutral Redfish + Integrity** | ✅ **Live K8s, Slurm & quorum state** | ✅ **Pre-flight risk score + safe gate** | **Unifies out-of-band hardware state with live workload sensitivity.** |
+| **`changepilot`** | ✅ **Vendor-neutral Redfish + OS** | ✅ **Live K8s & PDB quorum state** | ✅ **Automated pre/post-flight gate** | **Unifies out-of-band BMC, in-band OS, and workload quorum.** |
 
 ---
 
-## What It Catches in Seconds (Example Output)
+## Repository Architecture
 
 ```text
-╭─────────────────────── InfraInteli ChangePilot ───────────────────────╮
-│ Node: gpu-node-14 (SYS-821GE-TNHR 8x H100)                            │
-│ Planned Action: firmware-update                                       │
-│ Pre-Flight Decision: BLOCK (Risk Score: 100/100)                      │
-╰───────────────────────────────────────────────────────────────────────╯
-┏━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Severity ┃ Layer         ┃ Detected Risk                         ┃ Recommended Action                    ┃
-┡━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ MEDIUM   │ HARDWARE      │ Elevated PCIe corrected errors (14)   │ Inspect PCIe riser/GPU seating before │
-│          │               │ detected prior to firmware-update.    │ firmware reset triggers fatal error.  │
-│ CRITICAL │ INTEGRITY     │ Hardware measurement mismatch on      │ Verify cryptographic firmware         │
-│          │               │ BIOS-UEFI (v2.1a).                    │ integrity before applying updates.    │
-│ HIGH     │ FIRMWARE      │ NIC-ConnectX-7-0 -> v28.41.1000:      │ Validate host OFED/kernel driver      │
-│          │               │ Known RoCEv2 link-flap if OFED <24.04 │ baseline prior to flashing.           │
-│ CRITICAL │ WORKLOAD      │ Distributed GPU job 'llama3-70b'      │ Trigger Slurm/PyTorch checkpoint and  │
-│          │               │ (slurm) has 48m unsaved progress.     │ graceful drain before reboot.         │
-│ CRITICAL │ WORKLOAD      │ Stateful workload 'ceph-osd-nvme-04'  │ Do NOT reboot node until storage/DB   │
-│          │               │ has degraded replica quorum.          │ cluster finishes rebalancing.         │
-└──────────┴───────────────┴───────────────────────────────────────┴───────────────────────────────────────┘
+changepilot/
+├── telemetry/                          # Hardware-agnostic pre/post-flight telemetry & audit engine
+│   ├── audit.py                        # Correlates Redfish BMC + SSH OS + Kubernetes PDB quorum
+│   ├── inventory.yaml                  # Single source of truth for simulator or physical servers
+│   ├── Dockerfile                      # Containerized telemetry runner
+│   └── requirements.txt
+├── server-sim/                         # Hardware Digital Twin Skills
+│   └── Dell_PowerEdge_XE9680/          # Simulated 8x NVIDIA H100 SXM5 server (Redfish + Ubuntu OS)
+│       ├── sim_ctl.py                  # Spins up 1 or N simulated servers from inventory.yaml
+│       ├── docker-compose.yml
+│       ├── mock_idrac/                 # FastAPI Redfish BMC emulator + fault-injection API
+│       └── mock_os/                    # Ubuntu SSH host with mock lspci, ethtool, & nvidia-smi
+├── k3d-deploy/                         # Reproducible multi-node Kubernetes workload & PDB testbed
+│   ├── workload.yaml                   # 3-replica distributed workload + PodDisruptionBudget
+│   └── deploy.sh                       # Maps k3d worker nodes to inventory.yaml server_ids
+└── ai-agency/                          # (Upcoming) Agentic triage & rolling remediation planner
 ```
 
 ---
 
-## Install Docker on Ubuntu with the Copilot skill
+## What It Catches in Seconds (3-Node XE9680 + Kubernetes Quorum Demo)
 
-The `ubuntu-docker-install` skill is available at `.agents/skills/ubuntu-docker-install`. In Copilot Chat, run:
+When `xe9680-node-01` is drained for firmware maintenance, `changepilot` automatically detects that `xe9680-node-02` and `xe9680-node-03` are **quorum-blocked** (`disruptionsAllowed=0`)—even though every hardware sensor reports `PASS`:
 
 ```text
-Install Docker on this Ubuntu VM using the `ubuntu-docker-install` skill
-```
-
-The skill checks the Ubuntu release, CPU architecture, and available disk space, then asks for confirmation before making privileged changes to install Docker Engine and its Compose and Buildx plugins.
-
-## Quickstart: Run via Docker (Zero Python Setup)
-
-Runs as a hardened, non-root container (`changepilot`) with zero agents required on production hosts.
-
-### 1. Run the Simulated Demo (`--mock`)
-Test `changepilot` immediately without connecting to a live BMC or cluster:
-
-## Build the local image
-```bash
-docker build -t changepilot:dev .
-```
-## Run the same mock check inside a container
-```bash
-docker run --rm changepilot:dev --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
-```
-
-## running the image from ghcr.io location
-```bash
-docker run --rm ghcr.io/infrainteli/changepilot:latest \
-  check --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
-```
-
-### 2. Run Against Live BMC/Redfish & Kubernetes Cluster
-Mount your read-only `kubeconfig` and pass BMC credentials via environment variables:
-
-```bash
-docker run --rm \
-  --network host \
-  -v ~/.kube/config:/home/changepilot/.kube/config:ro \
-  -e REDFISH_USER=admin \
-  -e REDFISH_PASS='YourBmcPassword' \
-  ghcr.io/infrainteli/changepilot:latest \
-  check --node gpu-node-14 --bmc 10.20.4.14 --action reboot
-```
-
-### 3. Use as a CI/CD, Ansible, or Slurm Maintenance Gate (`--json`)
-`changepilot` exits with code `1` when the decision is `BLOCK` (Risk Score ≥ 60), making it drop-in ready for automated maintenance pipelines:
-
-## check the JSON output
-```bash
-changepilot --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock --json
-echo "Exit code: $?"
-```
-
-```bash
-docker run --rm \
-  --network host \
-  -v ~/.kube/config:/home/changepilot/.kube/config:ro \
-  -e REDFISH_USER=admin \
-  -e REDFISH_PASS='YourBmcPassword' \
-  ghcr.io/infrainteli/changepilot:latest \
-  check --node gpu-node-14 --bmc 10.20.4.14 --action firmware-update --json
-```
-
-### 4. Air-Gapped Datacenter Installation
-Build locally and export as an offline tarball for restricted out-of-band management networks:
-
-```bash
-docker build -t changepilot:0.1.0 .
-docker save changepilot:0.1.0 | gzip > changepilot-0.1.0.tar.gz
-
-# On air-gapped bastion host:
-docker load < changepilot-0.1.0.tar.gz
+                                           ChangePilot Audit Report — xe9680-node-01
+┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Layer             ┃ Validation Gate               ┃ Status ┃ Telemetry Detail                                               ┃
+┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Out-of-Band (BMC) │ System & BIOS Health          │  PASS  │ PowerEdge XE9680 (XE9680-SIM01) | BIOS 2.4.2 | Health: OK      │
+│ Out-of-Band (BMC) │ GPU Inventory (8x GPUs)       │  PASS  │ All 8 GPUs OK | VBIOS: 96.00.89.00.01                          │
+│ Out-of-Band (BMC) │ BMC Job Queue Readiness       │  PASS  │ No active or stuck BMC jobs                                    │
+│ In-Band (OS)      │ PCIe Link Negotiation         │  PASS  │ All PCIe devices running at full LnkCap speed/width            │
+│ In-Band (OS)      │ NVIDIA Driver & ECC (8x GPUs) │  PASS  │ Driver 550.90.07 | VBIOS 96.00.89.00.01 | 0 ECC errors         │
+│ Workload (K8s)    │ Drain & Quorum Gate           │  PASS  │ Node 'k3d-changepilot-lab-agent-0' is cordoned & drained —     │
+│                   │                               │        │ safe for firmware reboot                                       │
+└───────────────────┴───────────────────────────────┴────────┴────────────────────────────────────────────────────────────────┘
+                                           ChangePilot Audit Report — xe9680-node-02
+┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Layer             ┃ Validation Gate               ┃ Status ┃ Telemetry Detail                                               ┃
+┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Out-of-Band (BMC) │ System & BIOS Health          │  PASS  │ PowerEdge XE9680 (XE9680-SIM02) | BIOS 2.4.2 | Health: OK      │
+│ Out-of-Band (BMC) │ GPU Inventory (8x GPUs)       │  PASS  │ All 8 GPUs OK | VBIOS: 96.00.89.00.01                          │
+│ Out-of-Band (BMC) │ BMC Job Queue Readiness       │  PASS  │ No active or stuck BMC jobs                                    │
+│ In-Band (OS)      │ PCIe Link Negotiation         │  PASS  │ All PCIe devices running at full LnkCap speed/width            │
+│ In-Band (OS)      │ NVIDIA Driver & ECC (8x GPUs) │  PASS  │ Driver 550.90.07 | VBIOS 96.00.89.00.01 | 0 ECC errors         │
+│ Workload (K8s)    │ Drain & Quorum Gate           │  FAIL  │ QUORUM BLOCKED on 'k3d-changepilot-lab-agent-1':               │
+│                   │                               │        │ inference-cluster-8468485dbc-b5j75 blocked by PDB              │
+│                   │                               │        │ 'inference-cluster-pdb' (2/2 healthy, disruptionsAllowed=0)    │
+└───────────────────┴───────────────────────────────┴────────┴────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Alternative: Install via Python (`pip`)
+## Quickstart: Run the Multi-Node Simulator + Kubernetes Lab
 
+### 1. Set Up Python Environment
 ```bash
 git clone https://github.com
+cd changepilot
 
-sudo apt update && sudo apt install -y python3-venv
 python3 -m venv .venv
 source .venv/bin/activate
+pip install -r telemetry/requirements.txt
+```
 
-cd changepilot
-pip install -e .
+### 2. Start Simulated Dell PowerEdge XE9680 Servers
+Spin up all servers defined in `telemetry/inventory.yaml`:
+```bash
+(cd server-sim/Dell_PowerEdge_XE9680 && python sim_ctl.py up)
+```
 
-changepilot --node gpu-node-14 --action firmware-update --target-fw 28.41.1000 --mock
+### 3. Deploy the 3-Node Kubernetes Workload (`k3d`)
+```bash
+k3d cluster create changepilot-lab --agents 3
+./k3d-deploy/deploy.sh
+```
 
+### 4. Run the ChangePilot Pre/Post-Flight Audit
+```bash
+# Terminal table report:
+(cd telemetry && python audit.py --inventory inventory.yaml)
+
+# Structured JSON output for CI/CD gates (exits with code 1 if any server is BLOCKED):
+(cd telemetry && python audit.py --inventory inventory.yaml --json)
+```
+
+### 5. Run via Docker Against Live Hardware
+Mount your production `inventory.yaml` and `kubeconfig` into the containerized telemetry runner:
+```bash
+docker run --rm \
+  --network host \
+  -v $(pwd)/telemetry/inventory.yaml:/app/inventory.yaml:ro \
+  -v ~/.kube/config:/root/.kube/config:ro \
+  ghcr.io/infrainteli/changepilot-telemetry:latest
 ```
 
 ---
 
-## Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `REDFISH_USER` | `admin` | BMC / iDRAC / iLO Redfish username |
-| `REDFISH_PASS` | `""` | BMC / iDRAC / iLO Redfish password |
-| `REDFISH_VERIFY_SSL` | `false` | Set to `true` to enforce TLS certificate verification on BMCs |
-| `KUBECONFIG` | `~/.kube/config` | Path to Kubernetes config file (automatically falls back to in-cluster auth) |
-
----
-
-## Architecture: Open-Core + Enterprise AI Agency ([InfraInteli](https://github.com))
+## Architecture: Open-Core + AI Agency
 
 ```text
 +-------------------------------------------------------------------------+
 
-|               COMMERCIAL LAYER (InfraInteli Enterprise / AI)            |
-|  - Fleet-Wide Telemetry & Drift Graph (10,000+ multi-vendor nodes)      |
-|  - AI Triage Agent (correlates firmware errata + historical anomalies)  |
-|  - Autonomous Maintenance (auto-checkpoint, drain, rolling Redfish flash)|
-|  - Enterprise Governance (RBAC, SSO, Audit Logs, ServiceNow CAB gates)  |
+|               COMMERCIAL LAYER (InfraInteli AI Agency)                  |
+|  - Autonomous Rolling Maintenance Planner (batching & drain sequencing) |
+|  - AI Triage Agent (correlates firmware errata + post-flash anomalies)  |
+|  - Enterprise Governance (RBAC, Audit Trails, ServiceNow CAB gates)     |
 +------------------------------------^------------------------------------+
-                                     | gRPC / OpenTelemetry / JSON
+                                     | JSON / OpenTelemetry
 =====================================|=====================================
 +------------------------------------v------------------------------------+
 
 |                OPEN-SOURCE CORE (changepilot - Apache 2.0)              |
-|  - Stateless, read-only single CLI / Docker container                   |
-|  - Out-of-Band Hardware & Integrity Plane (Redfish, Attestation, PCIe)  |
-|  - Live Workload Sensitivity Plane (Kubernetes, Slurm, Storage Quorums) |
+|  - Hardware-agnostic Telemetry Engine (Redfish BMC + SSH OS + K8s PDB)  |
+|  - Multi-Node Hardware Digital Twins (Dell PowerEdge XE9680 + k3d)      |
 +-------------------------------------------------------------------------+
 ```
 
 ---
 
 ## Roadmap & Contributing
-* [x] DMTF Redfish firmware inventory, thermal health & `ComponentIntegrity` collector
-* [x] Kubernetes node pod & GPU workload blast-radius evaluator
-* [x] Non-root multi-arch Docker image (`linux/amd64`, `linux/arm64`)
-* [ ] Native Slurm REST API (`slurmrestd`) & Ray cluster collectors
-* [ ] Ceph / etcd / NVMe-oF storage quorum health checks
-* [ ] Community-contributed firmware/driver compatibility ruleset (YAML)
+* [x] DMTF Redfish BMC, GPU inventory, and stuck job-queue collector
+* [x] In-band Linux PCIe Gen5 link speed/width (`LnkCap` vs `LnkSta`) & NVIDIA ECC validation
+* [x] Kubernetes `PodDisruptionBudget` quorum safety gate
+* [x] Multi-node Dell PowerEdge XE9680 digital twin (`server-sim/`)
+* [ ] NVIDIA NVLink fabric state verification (`nvidia-smi nvlink -s`)
+* [ ] `ai-agency/` autonomous batch planner & remediation orchestrator
 
-Contributions, Redfish OEM quirk reports, and scheduler plugins are welcome! Open an issue or submit a PR.
