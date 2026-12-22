@@ -1,0 +1,20 @@
+services:
+  mock_idrac:
+    build: ./mock_idrac
+    container_name: ${SERVER_ID:-xe9680-node-01}-idrac
+    ports:
+      - "${BMC_PORT:-8443}:8443"
+    environment:
+      - SERVER_ID=${SERVER_ID:-xe9680-node-01}
+      - SERVICE_TAG=${SERVICE_TAG:-XE9680-SIM01}
+      - INJECT_ZOMBIE_JOB=${INJECT_ZOMBIE_JOB:-false}
+
+  mock_os:
+    build: ./mock_os
+    container_name: ${SERVER_ID:-xe9680-node-01}-os
+    ports:
+      - "${SSH_PORT:-2222}:22"
+    environment:
+      - SERVER_ID=${SERVER_ID:-xe9680-node-01}
+      - DEGRADED_PCIE=${DEGRADED_PCIE:-false}
+      - DEGRADED_GPU=${DEGRADED_GPU:-false}

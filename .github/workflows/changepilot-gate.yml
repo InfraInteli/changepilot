@@ -1,180 +1,86 @@
+name: ChangePilot CI & Maintenance Gate
+
 on:
   push:
     branches:
       - main
+      - feat/xe9680-sim-and-telemetry
   pull_request:
     branches:
       - main
   workflow_dispatch:
-    inputs:
-      node:
-        description: "Target server hostname / node ID"
-        required: true
-        default: "gpu-node-14"
-      bmc:
-        description: "BMC / Redfish IP address (used when mock=false)"
-        required: false
-        default: "10.0.0.10"
-      action:
-        description: "Planned action"
-        type: choice
-        required: true
-        default: "firmware-update"
-        options:
-          - firmware-update
-          - reboot
-      target_fw:
-        description: "Target firmware version (optional)"
-        required: false
-        default: "28.41.1000"
-      mock:
-        description: "Use simulated Redfish/Workload telemetry"
-        type: boolean
-        required: true
-        default: true
-      max_score:
-        description: "Maximum allowed risk score before blocking (0-100)"
-        required: true
-        default: "50"
 
 jobs:
-  # Job 1: Runs on code pushes & PRs — verifies CLI behavior and keeps main green
   ci-verify:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install ChangePilot
+      - name: Install Telemetry Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install -r telemetry/requirements.txt
 
-      - name: Verify CLI & Expected BLOCK Simulation
+      - name: Start Single-Node Dell PowerEdge XE9680 Simulator
         run: |
-          changepilot --help
+          cat << 'EOF' > /tmp/ci-inventory.yaml
+          servers:
+            - server_id: "xe9680-node-01"
+              bmc_url: "http://localhost:8443"
+              bmc_user: "root"
+              bmc_pass: "calvin"
+              bmc_verify_ssl: false
+              os_host: "localhost"
+              os_port: 2222
+              os_user: "root"
+              os_pass: "changepilot"
+          EOF
+          (cd server-sim/Dell_PowerEdge_XE9680 && python sim_ctl.py up --inventory /tmp/ci-inventory.yaml)
+          sleep 3
 
-          set +e
-          changepilot \
-            --node gpu-node-14 \
-            --action firmware-update \
-            --target-fw 28.41.1000 \
-            --mock \
-            --json > ci-report.json
-          CLI_EXIT=$?
-          set -e
-
-          cat ci-report.json
-
+      - name: Verify Healthy Baseline Audit (JSON + Exit 0)
+        run: |
+          python telemetry/audit.py --inventory /tmp/ci-inventory.yaml --json > healthy-report.json
+          cat healthy-report.json
           python3 - << 'PY'
-          import json, sys
-
-          with open("ci-report.json") as f:
+          import json
+          with open("healthy-report.json") as f:
               data = json.load(f)
-
-          assert data.get("node_id") == "gpu-node-14", "Unexpected node_id"
-          assert data.get("decision") == "BLOCK", f"Expected BLOCK, got {data.get('decision')}"
-          assert data.get("score") == 100, f"Expected score 100, got {data.get('score')}"
-          print("CI check passed: CLI produced valid JSON and properly blocked high-risk mock node.")
+          srv = data["servers"][0]
+          assert srv["server_id"] == "xe9680-node-01"
+          assert srv["decision"] in ("PASS", "WARN"), f"Expected PASS/WARN, got {srv['decision']}"
+          print("Healthy baseline check passed!")
           PY
 
-          if [ "$CLI_EXIT" -ne 1 ]; then
-            echo "::error::Expected exit code 1 for BLOCK decision, got $CLI_EXIT"
+      - name: Inject Fault & Verify BLOCK Gate (Exit 1)
+        run: |
+          curl -s -X POST http://localhost:8443/sim/state \
+            -H "Content-Type: application/json" \
+            -d '{"zombie_job": true, "gpu_health": "Critical", "gpu_ecc_errors": 8}'
+
+          set +e
+          python telemetry/audit.py --inventory /tmp/ci-inventory.yaml --json > blocked-report.json
+          EXIT_CODE=$?
+          set -e
+
+          cat blocked-report.json
+          if [ "$EXIT_CODE" -ne 1 ]; then
+            echo "::error::Expected exit code 1 when faults injected, got $EXIT_CODE"
             exit 1
           fi
 
-  # Job 2: Runs on manual workflow_dispatch — enforces real/mock maintenance gate
-  maintenance-gate:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Install ChangePilot
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e .
-
-      - name: Execute Pre-Flight Blast-Radius Gate
-        env:
-          TARGET_NODE: ${{ inputs.node }}
-          BMC_IP: ${{ inputs.bmc }}
-          PLANNED_ACTION: ${{ inputs.action }}
-          TARGET_FW: ${{ inputs.target_fw }}
-          USE_MOCK: ${{ inputs.mock }}
-          MAX_SCORE: ${{ inputs.max_score }}
-        run: |
-          CMD=(changepilot --node "$TARGET_NODE" --bmc "$BMC_IP" --action "$PLANNED_ACTION" --json)
-          if [ -n "$TARGET_FW" ]; then
-            CMD+=(--target-fw "$TARGET_FW")
-          fi
-          if [ "$USE_MOCK" = "true" ]; then
-            CMD+=(--mock)
-          fi
-
-          set +e
-          "${CMD[@]}" > report.json
-          export CLI_EXIT=$?
-          set -e
-
-          cat report.json
-
-          python3 - << 'PY'
-          import json, os, sys
-
-          with open("report.json") as f:
-              data = json.load(f)
-
-          node_id = data.get("node_id", "unknown")
-          action = data.get("action", "unknown")
-          decision = str(data.get("decision", "UNKNOWN")).upper()
-          score = int(data.get("score", 0))
-          findings = data.get("findings", [])
-          max_score = int(os.environ.get("MAX_SCORE", "50"))
-          cli_exit = int(os.environ.get("CLI_EXIT", "0"))
-
-          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_file:
-              with open(summary_file, "a") as s:
-                  s.write(f"### ChangePilot Maintenance Gate (`{node_id}`)\n\n")
-                  s.write(f"- **Action:** `{action}`\n")
-                  s.write(f"- **Decision:** `{decision}`\n")
-                  s.write(f"- **Risk Score:** `{score}/100` (Max Allowed: `{max_score}`)\n\n")
-                  if findings:
-                      s.write("| Severity | Layer | Message | Recommendation |\n")
-                      s.write("| :--- | :--- | :--- | :--- |\n")
-                      for item in findings:
-                          s.write(
-                              f"| **{item.get('severity')}** | `{item.get('layer')}` "
-                              f"| {item.get('message')} | {item.get('recommendation')} |\n"
-                          )
-
-          if cli_exit != 0 or decision == "BLOCK" or score > max_score:
-              print(f"::error::ChangePilot blocked {action} on {node_id} (decision={decision}, score={score}/100)")
-              sys.exit(1)
-          PY
-
-      - name: Upload Blast-Radius JSON Report
+      - name: Teardown Simulator
         if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: changepilot-preflight-report
-          path: report.json
+        run: |
+          (cd server-sim/Dell_PowerEdge_XE9680 && python sim_ctl.py down --inventory /tmp/ci-inventory.yaml)
 
-
-  # Job 3: Build and publish container image to GitHub Container Registry on pushes to main
   build-and-push:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: ci-verify
@@ -184,23 +90,23 @@ jobs:
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v7
+      - name: Build and push Telemetry Docker image
+        uses: docker/build-push-action@v5
         with:
-          context: .
+          context: ./telemetry
           push: true
           tags: |
-            ghcr.io/infrainteli/changepilot:latest
-            ghcr.io/infrainteli/changepilot:${{ github.sha }}
+            ghcr.io/infrainteli/changepilot-telemetry:latest
+            ghcr.io/infrainteli/changepilot-telemetry:${{ github.sha }}

@@ -1,0 +1,23 @@
+#!/bin/bash
+source /etc/environment 2>/dev/null || true
+
+if [[ "$DEGRADED_PCIE" == "true" ]]; then
+  cat << 'EOF'
+1b:00.0 3D controller: NVIDIA Corporation GH100 [H100 SXM5 80GB] (rev a1)
+        LnkCap: Port #0, Speed 32GT/s, Width x16
+        LnkSta: Speed 8GT/s (downgraded), Width x8 (downgraded)
+3b:00.0 Ethernet controller: Mellanox Technologies MT2910 Family [ConnectX-7]
+        LnkCap: Port #0, Speed 32GT/s, Width x16
+        LnkSta: Speed 32GT/s (ok), Width x16 (ok)
+EOF
+else
+  cat << 'EOF'
+1b:00.0 3D controller: NVIDIA Corporation GH100 [H100 SXM5 80GB] (rev a1)
+        LnkCap: Port #0, Speed 32GT/s, Width x16
+        LnkSta: Speed 32GT/s (ok), Width x16 (ok)
+3b:00.0 Ethernet controller: Mellanox Technologies MT2910 Family [ConnectX-7]
+        LnkCap: Port #0, Speed 32GT/s, Width x16
+        LnkSta: Speed 32GT/s (ok), Width x16 (ok)
+EOF
+fi
+
