@@ -1,0 +1,16 @@
+#!/bin/bash
+source /etc/environment 2>/dev/null || true
+
+if [[ "$*" == *"--query-gpu"* ]]; then
+  for i in {0..7}; do
+    if [[ "$DEGRADED_GPU" == "true" && "$i" -eq 0 ]]; then
+      echo "$i, 550.54.14, 96.00.89.00.01, 12"
+    else
+      echo "$i, 550.90.07, 96.00.89.00.01, 0"
+    fi
+  done
+  exit 0
+fi
+
+echo "NVIDIA-SMI 550.90.07 | Driver Version: 550.90.07 | CUDA Version: 12.4 | 8x NVIDIA H100 80GB HBM3"
+

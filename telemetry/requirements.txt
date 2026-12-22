@@ -1,0 +1,6 @@
+requests==2.32.3
+paramiko==3.5.0
+kubernetes==31.0.0
+pyyaml==6.0.2
+rich==13.9.2
+urllib3==2.2.3

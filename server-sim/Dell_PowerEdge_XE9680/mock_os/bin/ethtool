@@ -1,0 +1,8 @@
+#!/bin/bash
+cat << 'EOF'
+driver: mlx5_core
+version: 23.10-1.1.9
+firmware-version: 28.39.1002 (DEL0000000034)
+bus-info: 0000:3b:00.0
+EOF
+
