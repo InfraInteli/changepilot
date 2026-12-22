@@ -227,32 +227,59 @@ class ChangePilotAuditor:
         except Exception as exc:
             self.record("Workload (K8s)", "Kubernetes Check", "WARN", f"Skipped ({exc})")
 
-    def run_all(self):
+    def run_all(self, json_mode: bool = False) -> dict:
         self.check_redfish()
         self.check_inband_os()
         self.check_kubernetes_workload()
-        table = Table(title=f"ChangePilot Audit Report — {self.server_id}")
-        table.add_column("Layer", style="cyan", no_wrap=True)
-        table.add_column("Validation Gate", style="bold")
-        table.add_column("Status", justify="center")
-        table.add_column("Telemetry Detail")
 
-        for layer, gate, status, detail in self.results:
-            color = {"PASS": "green", "WARN": "yellow", "FAIL": "red"}[status]
-            table.add_row(layer, gate, f"[{color}]{status}[/{color}]", detail)
+        has_fail = any(status == "FAIL" for _, _, status, _ in self.results)
+        has_warn = any(status == "WARN" for _, _, status, _ in self.results)
+        decision = "BLOCK" if has_fail else ("WARN" if has_warn else "PASS")
 
-        console.print(table)
+        if not json_mode:
+            table = Table(title=f"ChangePilot Audit Report — {self.server_id}")
+            table.add_column("Layer", style="cyan", no_wrap=True)
+            table.add_column("Validation Gate", style="bold")
+            table.add_column("Status", justify="center")
+            table.add_column("Telemetry Detail")
 
+            for layer, gate, status, detail in self.results:
+                color = {"PASS": "green", "WARN": "yellow", "FAIL": "red"}[status]
+                table.add_row(layer, gate, f"[{color}]{status}[/{color}]", detail)
+
+            console.print(table)
+
+        return {
+            "server_id": self.server_id,
+            "decision": decision,
+            "checks": [
+                {"layer": layer, "gate": gate, "status": status, "detail": detail}
+                for layer, gate, status, detail in self.results
+            ],
+        }
 
 if __name__ == "__main__":
+    import json
+    import sys
+
     parser = argparse.ArgumentParser(description="ChangePilot Workload-Aware Hardware Audit")
     parser.add_argument("--inventory", default="inventory.yaml", help="Path to inventory YAML")
+    parser.add_argument("--json", action="store_true", help="Output structured JSON report")
     args = parser.parse_args()
-
     with open(args.inventory, "r") as f:
         inv = yaml.safe_load(f)
 
+    reports = []
+    any_blocked = False
+
     for srv in inv.get("servers", []):
         auditor = ChangePilotAuditor(srv)
-        auditor.run_all()
+        rep = auditor.run_all(json_mode=args.json)
+        reports.append(rep)
+        if rep["decision"] == "BLOCK":
+            any_blocked = True
 
+    if args.json:
+        print(json.dumps({"servers": reports}, indent=2))
+
+    sys.exit(1 if any_blocked else 0)
